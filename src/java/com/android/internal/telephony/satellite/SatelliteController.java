@@ -3744,7 +3744,6 @@ public class SatelliteController extends Handler {
             mTerrestrialNetworkAvailableChangedListeners.put(callback.asBinder(), callback);
             mSatelliteSessionController.registerForSatelliteModemStateChanged(callback);
         });
-
         return SATELLITE_RESULT_SUCCESS;
     }
 
@@ -3758,7 +3757,7 @@ public class SatelliteController extends Handler {
     public void unregisterForModemStateChanged(
             @NonNull ISatelliteModemStateCallback callback) {
         if (mSatelliteSessionController == null) {
-            ploge("unregisterForModemStateChanged: mSatelliteSessionController"
+            plogd("unregisterForModemStateChanged: mSatelliteSessionController"
                     + " is not initialized yet");
             return;
         }
@@ -6971,6 +6970,7 @@ public class SatelliteController extends Handler {
         updateSupportedSatelliteServicesForActiveSubscriptions();
         processNewCarrierConfigData(subId);
         resetCarrierRoamingSatelliteModeParams(subId);
+        updateLastNotifiedNtnModeAndNotify(SatelliteServiceUtils.getPhone(subId));
         evaluateCarrierRoamingNtnEligibilityChange();
         sendMessageDelayed(obtainMessage(CMD_EVALUATE_ESOS_PROFILES_PRIORITIZATION),
                 mEvaluateEsosProfilesPrioritizationDurationMillis.get());
@@ -8376,6 +8376,10 @@ public class SatelliteController extends Handler {
         }
 
         int subId = phone.getSubId();
+        if (!shouldNotifyCarrierRoamingNtn(phone, subId,
+                "updateLastNotifiedNtnModeAndNotify")) {
+            return;
+        }
         boolean initialized = mInitialized.computeIfAbsent(subId, k -> false);
         boolean lastNotifiedNtnMode = mLastNotifiedNtnMode.computeIfAbsent(subId, k -> false);
         boolean currNtnMode = isInSatelliteModeForCarrierRoaming(phone);
@@ -8526,7 +8530,7 @@ public class SatelliteController extends Handler {
     private void startNtnEligibilityHysteresisTimer() {
         Phone satellitePhone = getSatellitePhone();
         if (satellitePhone == null) {
-            ploge("startNtnEligibilityHysteresisTimer: mSatellitePhone is null.");
+            plogd("startNtnEligibilityHysteresisTimer: mSatellitePhone is null.");
             return;
         }
 
@@ -8548,7 +8552,13 @@ public class SatelliteController extends Handler {
     private void updateLastNotifiedNtnEligibilityAndNotify(boolean currentNtnEligibility) {
         Phone satellitePhone = getSatellitePhone();
         if (satellitePhone == null) {
-            ploge("notifyNtnEligibility: mSatellitePhone is null");
+            plogd("notifyNtnEligibility: mSatellitePhone is null");
+            return;
+        }
+
+        int notificationSubId = satellitePhone.getSubId();
+        if (!shouldNotifyCarrierRoamingNtn(satellitePhone, notificationSubId,
+                "notifyNtnEligibility")) {
             return;
         }
 
@@ -8557,7 +8567,11 @@ public class SatelliteController extends Handler {
             return;
         }
 
-        int selectedSatelliteSubId = getSelectedSatelliteSubId();
+        if (currentNtnEligibility && !isCarrierRoamingNtnSupported(notificationSubId,
+                "notifyNtnEligibility")) {
+            return;
+        }
+
         plogd("notifyNtnEligibility: phoneId=" + satellitePhone.getPhoneId()
                 + " currentNtnEligibility=" + currentNtnEligibility);
         Boolean lastNotifiedNtnEligibility = getLastNotifiedNtnEligibility();
@@ -8566,7 +8580,7 @@ public class SatelliteController extends Handler {
             setLastNotifiedNtnEligibility(currentNtnEligibility);
             satellitePhone.notifyCarrierRoamingNtnEligibleStateChanged(currentNtnEligibility);
             updateSatelliteSystemNotification(
-                    selectedSatelliteSubId,
+                    notificationSubId,
                     CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL,
                     currentNtnEligibility);
         }
@@ -10954,8 +10968,7 @@ public class SatelliteController extends Handler {
 
     private void updateLastNotifiedNtnAvailableServicesAndNotify(int subId) {
         Phone phone = SatelliteServiceUtils.getPhone(subId);
-        if (phone == null) {
-            plogd("notifyNtnAvailableServices: phone is null.");
+        if (!shouldNotifyCarrierRoamingNtn(phone, subId, "notifyNtnAvailableServices")) {
             return;
         }
         plogd("updateLastNotifiedNtnAvailableServicesAndNotify: phoneId= " + phone.getPhoneId());
@@ -11239,12 +11252,13 @@ public class SatelliteController extends Handler {
 
     protected void updateLastNotifiedCarrierRoamingNtnSignalStrengthAndNotify(
             @Nullable Phone phone) {
-        if (phone == null) {
+        int subId = phone != null ? phone.getSubId() : SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        if (!shouldNotifyCarrierRoamingNtn(phone, subId,
+                "updateLastNotifiedCarrierRoamingNtnSignalStrengthAndNotify")) {
             return;
         }
 
         NtnSignalStrength currSignalStrength = getCarrierRoamingNtnSignalStrength(phone);
-        int subId = phone.getSubId();
         NtnSignalStrength lastNotifiedSignalStrength =
                 mLastNotifiedCarrierRoamingNtnSignalStrength.get(subId);
 
@@ -11272,6 +11286,27 @@ public class SatelliteController extends Handler {
             mLastNotifiedCarrierRoamingNtnSignalStrength.put(subId, currSignalStrength);
             phone.notifyCarrierRoamingNtnSignalStrengthChanged(currSignalStrength);
         }
+    }
+
+    private boolean shouldNotifyCarrierRoamingNtn(@Nullable Phone phone, int subId,
+            @NonNull String caller) {
+        if (phone == null) {
+            plogd(caller + ": phone is null");
+            return false;
+        }
+        if (!isValidSubscriptionId(subId)) {
+            plogd(caller + ": invalid subId=" + subId);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean isCarrierRoamingNtnSupported(int subId, @NonNull String caller) {
+        if (!isSatelliteSupportedViaCarrier(subId)) {
+            plogd(caller + ": satellite is not supported via carrier for subId=" + subId);
+            return false;
+        }
+        return true;
     }
 
     /** Returns whether to send SMS to DatagramDispatcher or not. */
